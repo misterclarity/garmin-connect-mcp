@@ -1,3 +1,3 @@
-"""Garmin Connect MCP Server."""
+"""Garmin Connect MCP server: Garmin health data for Claude via the official Personal API."""
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

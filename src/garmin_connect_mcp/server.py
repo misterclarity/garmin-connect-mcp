@@ -1,443 +1,151 @@
-"""Garmin Connect MCP Server - Main entry point."""
+"""Assemble the Garmin Connect MCP server."""
 
+from collections.abc import Callable
 from textwrap import dedent
+from typing import Any
 
-from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.exceptions import ResourceError, ToolError
+from fastmcp.server.auth import AuthProvider
+from fastmcp.server.middleware import Middleware, MiddlewareContext
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
-# Load environment variables
-load_dotenv()
+from . import __version__
+from .api import GarminApiError, PersonalApiClient
+from .dates import DateError, UserCalendar
+from .output import render
+from .tools import activities, fitness, profile, sleep, wellness
+from .tools.common import Deps
+from .tools.wellness import STRESS_SCALE, shape_daily_summary
 
-# Initialize FastMCP server
-mcp = FastMCP("Garmin Connect")
+INSTRUCTIONS = """\
+Reads the user's own health and fitness data from Garmin Connect through Garmin's official
+Personal API (read-only). Data comes from their Garmin watch via the Garmin Connect app, so
+it is only as current as the last sync. Dates are in the user's local timezone.
 
-# Register middleware
-from .middleware import ConfigMiddleware
-
-mcp.add_middleware(ConfigMiddleware())
-
-# Import and register all tools
-from .tools.activities import (
-    get_activity_details,
-    get_activity_social,
-    query_activities,
-)
-from .tools.analysis import (
-    compare_activities,
-    find_similar_activities,
-)
-from .tools.challenges import (
-    query_challenges,
-    query_goals_and_records,
-)
-from .tools.data_management import log_health_data
-from .tools.devices import query_devices
-from .tools.gear import query_gear
-from .tools.health_wellness import (
-    query_activity_metrics,
-    query_health_summary,
-    query_heart_rate_data,
-    query_sleep_data,
-)
-from .tools.training import (
-    analyze_training_period,
-    get_performance_metrics,
-    get_training_effect,
-)
-from .tools.user_profile import get_user_profile
-from .tools.weight import manage_weight_data, query_weight_data
-from .tools.womens_health import query_womens_health
-from .tools.workouts import manage_workouts
-
-# Register activity tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_activities)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(get_activity_details)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(get_activity_social)
-
-# Register analysis tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(compare_activities)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(find_similar_activities)
-
-# Register health & wellness tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_health_summary)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_sleep_data)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_heart_rate_data)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_activity_metrics)
-
-# Register device & gear tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_devices)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_gear)
-
-# Register user profile tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(get_user_profile)
-
-# Register challenge tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_goals_and_records)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_challenges)
-
-# Register training tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(analyze_training_period)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(get_performance_metrics)
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(get_training_effect)
-
-# Register weight tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_weight_data)
-mcp.tool(
-    annotations={
-        "readOnlyHint": False,
-        "openWorldHint": False,
-        "destructiveHint": False,
-    }
-)(manage_weight_data)
-
-# Register workout tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": False,
-        "openWorldHint": False,
-        "destructiveHint": False,
-    }
-)(manage_workouts)
-
-# Register data management tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": False,
-        "openWorldHint": False,
-        "destructiveHint": False,
-    }
-)(log_health_data)
-
-# Register women's health tools
-mcp.tool(
-    annotations={
-        "readOnlyHint": True,
-        "openWorldHint": False,
-    }
-)(query_womens_health)
+Good starting points: get_daily_health for one day, get_stress / get_health_trends for
+stress over time, get_sleep and get_hrv for recovery, list_activities for workouts.
+"""
 
 
-# ============================================================================
-# MCP Resources - Provide ongoing context to the LLM
-# ============================================================================
+class FriendlyErrors(Middleware):
+    """Turn Garmin and date errors into clear tool/resource errors for the model."""
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next: Callable[..., Any]):
+        try:
+            return await call_next(context)
+        except (GarminApiError, DateError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    async def on_read_resource(self, context: MiddlewareContext, call_next: Callable[..., Any]):
+        try:
+            return await call_next(context)
+        except (GarminApiError, DateError) as exc:
+            raise ResourceError(str(exc)) from exc
 
 
-@mcp.resource(
-    "garmin://athlete/profile",
-    annotations={
-        "readOnlyHint": True,
-    },
-)
-async def athlete_profile_resource() -> str:
-    """Provide athlete profile with stats and zones for context-aware clients."""
-    # Resources don't go through middleware, so we initialize client directly
-    from .auth import load_config
-    from .client import GarminClientWrapper, init_garmin_client
-    from .response_builder import ResponseBuilder
-
-    config = load_config()
-    client = init_garmin_client(config)
-    if client is None:
-        return ResponseBuilder.build_error_response("Failed to initialize Garmin client")
-
-    wrapper = GarminClientWrapper(client)
-
-    # Get basic profile
-    full_name = wrapper.safe_call("get_full_name")
-    unit_system = wrapper.safe_call("get_unit_system")
-
-    # Get stats
-    user_summary = wrapper.safe_call("get_user_summary")
-    daily_stats = wrapper.safe_call("get_stats", "today")
-
-    return ResponseBuilder.build_response(
-        data={
-            "profile": {"name": full_name, "unit_system": unit_system},
-            "summary": user_summary,
-            "stats": daily_stats,
-        },
-        metadata={"resource": "athlete_profile"},
+def create_server(
+    api: PersonalApiClient,
+    *,
+    timezone: str | None = None,
+    auth: AuthProvider | None = None,
+) -> FastMCP:
+    mcp = FastMCP(
+        "Garmin Connect",
+        instructions=INSTRUCTIONS,
+        version=__version__,
+        auth=auth,
     )
+    mcp.add_middleware(FriendlyErrors())
+
+    deps = Deps(api=api, calendar=UserCalendar(api.user_settings, timezone))
+    for module in (wellness, sleep, activities, fitness, profile):
+        module.register(mcp, deps)
+
+    @mcp.resource("garmin://health/today", mime_type="application/json")
+    async def health_today() -> str:
+        """Today's health snapshot: stress, Body Battery, heart rate, steps and more."""
+        day = (await deps.today()).isoformat()
+        raw = await api.daily_summary(day)
+        if not isinstance(raw, dict):
+            return render({"date": day}, notes=["No data synced for today yet."])
+        return render(shape_daily_summary(raw), notes=[STRESS_SCALE])
+
+    _register_prompts(mcp)
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def healthcheck(request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok", "version": __version__})
+
+    return mcp
 
 
-@mcp.resource(
-    "garmin://training/readiness",
-    annotations={
-        "readOnlyHint": True,
-    },
-)
-async def training_readiness_resource() -> str:
-    """Provide current training readiness, Body Battery, and recovery status."""
-    from .auth import load_config
-    from .client import GarminClientWrapper, init_garmin_client
-    from .response_builder import ResponseBuilder
+def _register_prompts(mcp: FastMCP) -> None:
+    @mcp.prompt()
+    def stress_report(days: int = 14) -> str:
+        """Analyse my stress over recent days and what drives it."""
+        return dedent(
+            f"""
+            Analyse my stress over the last {days} days.
 
-    config = load_config()
-    client = init_garmin_client(config)
-    if client is None:
-        return ResponseBuilder.build_error_response("Failed to initialize Garmin client")
+            1. Use get_stress for the daily stress levels and time spent in high stress.
+            2. Use get_health_trends for the same period to relate stress to Body Battery,
+               resting heart rate and activity.
+            3. Use get_sleep_trends and get_hrv to see whether sleep and HRV follow stress.
+            4. Point out the most and least stressful days, weekday patterns and any trend.
+            5. Suggest a few practical, specific ways to lower my stress.
+            """
+        ).strip()
 
-    wrapper = GarminClientWrapper(client)
+    @mcp.prompt()
+    def recovery_check() -> str:
+        """Am I recovered enough to train hard today?"""
+        return dedent(
+            """
+            Assess whether I'm recovered enough for a hard workout today.
 
-    # Get today's health data
-    daily_stats = wrapper.safe_call("get_stats", "today")
+            Use get_daily_health (Body Battery at wake, stress, resting heart rate vs its
+            7-day average), get_sleep for last night, and get_hrv for the last 7 nights.
+            Weigh them together and give a clear recommendation with the reasons.
+            """
+        ).strip()
 
-    return ResponseBuilder.build_response(
-        data={"readiness": daily_stats},
-        metadata={"resource": "training_readiness", "date": "today"},
-    )
+    @mcp.prompt()
+    def sleep_quality_report(days: int = 14) -> str:
+        """Analyse my sleep quality over recent nights."""
+        return dedent(
+            f"""
+            Analyse my sleep over the last {days} nights.
 
+            Use get_sleep_trends for duration, stages and scores, get_hrv for overnight HRV,
+            and get_sleep for the detail of any unusually good or bad night. Cover
+            consistency, deep/REM sleep, sleep stress and concrete ways to sleep better.
+            """
+        ).strip()
 
-@mcp.resource(
-    "garmin://health/today",
-    annotations={
-        "readOnlyHint": True,
-    },
-)
-async def health_today_resource() -> str:
-    """Provide today's health snapshot (steps, sleep, stress, HR)."""
-    from .auth import load_config
-    from .client import GarminClientWrapper, init_garmin_client
-    from .response_builder import ResponseBuilder
+    @mcp.prompt()
+    def health_summary(days: int = 7) -> str:
+        """A broad overview of my health over recent days."""
+        return dedent(
+            f"""
+            Give me an overview of my health over the last {days} days.
 
-    config = load_config()
-    client = init_garmin_client(config)
-    if client is None:
-        return ResponseBuilder.build_error_response("Failed to initialize Garmin client")
+            Use get_health_trends (stress, Body Battery, resting heart rate, steps),
+            get_sleep_trends, get_hrv and list_activities. Highlight what is going well,
+            what needs attention, and a few actionable suggestions.
+            """
+        ).strip()
 
-    wrapper = GarminClientWrapper(client)
+    @mcp.prompt()
+    def training_review(days: int = 30) -> str:
+        """Review my recent training."""
+        return dedent(
+            f"""
+            Review my training over the last {days} days.
 
-    # Get today's health data
-    daily_stats = wrapper.safe_call("get_stats", "today")
-
-    return ResponseBuilder.build_response(
-        data={"health": daily_stats},
-        metadata={"resource": "health_today", "date": "today"},
-    )
-
-
-# ============================================================================
-# MCP Prompts - Pre-built query templates for common tasks
-# ============================================================================
-
-
-@mcp.prompt()
-async def analyze_recent_training(period: str = "30d") -> str:
-    """Analyze Garmin training for a given period."""
-    return dedent(
-        f"""
-        Analyze my Garmin training over the past {period}.
-
-        Focus on:
-        1. Total volume (distance, time, elevation)
-        2. Training distribution by activity type
-        3. Weekly trends and patterns
-        4. Performance metrics (VO2 max, training load)
-        5. Key insights and recommendations
-
-        Use the analyze_training_period tool with period="{period}" to get comprehensive analysis,
-        then present the findings in a clear, actionable format.
-        """
-    ).strip()
-
-
-@mcp.prompt()
-async def sleep_quality_report(period: str = "7d") -> str:
-    """Analyze sleep quality over a period."""
-    return dedent(
-        f"""
-        Analyze my sleep quality over the past {period}.
-
-        Include:
-        1. Average sleep duration and quality scores
-        2. Sleep stage breakdown (deep, light, REM)
-        3. Sleep consistency and patterns
-        4. HRV and resting heart rate trends
-        5. Recommendations for improvement
-
-        Use query_sleep_data with a date range to get sleep data,
-        then provide actionable insights.
-        """
-    ).strip()
-
-
-@mcp.prompt()
-async def training_readiness_check() -> str:
-    """Check if I'm ready to train today."""
-    return dedent(
-        """
-        Assess my current training readiness.
-
-        Include:
-        1. Today's Body Battery and recovery status
-        2. Last night's sleep quality and HRV
-        3. Recent training load and fatigue
-        4. Stress levels and recovery time
-        5. Recommendation: train hard, train easy, or rest
-
-        Use query_health_summary for today, query_sleep_data for last night,
-        and get_performance_metrics for recent training status.
-        """
-    ).strip()
-
-
-@mcp.prompt()
-async def activity_deep_dive(activity_id: int) -> str:
-    """Provide comprehensive analysis of an activity."""
-    return dedent(
-        f"""
-        Provide a comprehensive analysis of activity {activity_id}.
-
-        Include:
-        1. Basic metrics (distance, time, pace, elevation)
-        2. Heart rate zones and training effect
-        3. Lap-by-lap breakdown
-        4. Weather conditions
-        5. Gear used
-        6. Comparison to similar activities
-        7. Performance insights
-
-        Use get_activity_details with activity_id={activity_id} for enriched data,
-        then use find_similar_activities to compare with past performances.
-        """
-    ).strip()
-
-
-@mcp.prompt()
-async def compare_recent_runs() -> str:
-    """Compare recent runs to identify trends."""
-    return dedent(
-        """
-        Compare my most recent runs to identify trends and improvements.
-
-        Steps:
-        1. Use query_activities to get my last 5-10 runs (activity_type="running")
-        2. Extract the activity IDs from the most recent runs
-        3. Use compare_activities to do side-by-side comparison
-        4. Highlight improvements in pace, heart rate efficiency, or consistency
-        5. Provide actionable feedback
-
-        Focus on progress and areas for improvement.
-        """
-    ).strip()
-
-
-@mcp.prompt()
-async def health_summary(period: str = "7d") -> str:
-    """Provide comprehensive health overview."""
-    return dedent(
-        f"""
-        Provide a comprehensive health overview for the past {period}.
-
-        Include:
-        1. Daily steps and activity levels
-        2. Sleep quality and consistency
-        3. Stress levels and recovery
-        4. Heart rate and HRV trends
-        5. Body Battery patterns
-        6. Overall health insights and recommendations
-
-        Use query_activity_metrics for steps/stress, query_sleep_data for sleep,
-        query_heart_rate_data for HR/HRV, and synthesize into actionable insights.
-        """
-    ).strip()
-
-
-def main():
-    """Main entry point for the Garmin Connect MCP server."""
-    # Run the server with stdio transport (default)
-    mcp.run()
-
-
-if __name__ == "__main__":
-    main()
+            Use list_activities for the period (and get_activity for key sessions), and
+            get_fitness for VO2 max. Cover volume, intensity, training effect and load,
+            how my stress and Body Battery responded, and what to change next.
+            """
+        ).strip()

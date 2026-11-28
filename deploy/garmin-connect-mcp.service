@@ -1,0 +1,21 @@
+# systemd *user* service for the remote Garmin Connect MCP server.
+# Install: see docs/remote-setup.md (step 6).
+#   cp deploy/garmin-connect-mcp.service ~/.config/systemd/user/
+#   systemctl --user enable --now garmin-connect-mcp
+#   sudo loginctl enable-linger "$USER"
+#
+# Settings are read from ~/garmin-connect-mcp/.env (the working directory).
+
+[Unit]
+Description=Garmin Connect MCP server (remote, for Claude connectors)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/garmin-connect-mcp
+ExecStart=%h/garmin-connect-mcp/.venv/bin/garmin-connect-mcp serve
+Restart=on-failure
+RestartSec=10
+MemoryMax=300M
+
+[Install]
+WantedBy=default.target
