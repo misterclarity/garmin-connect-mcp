@@ -1,14 +1,12 @@
 [project]
 name = "garmin-connect-mcp"
-version = "1.0.0"
-description = "Model Context Protocol server for Garmin Connect API integration"
+version = "2.0.0"
+description = "MCP server for Garmin Connect health data via Garmin's official Personal API"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastmcp>=3.3.1",
-    "garminconnect>=0.3.3",
     "pydantic>=2.10.5",
-    "pydantic-settings>=2.7.1",
     "python-dotenv>=1.0.1",
     "httpx>=0.28.1",
 ]
@@ -65,7 +63,6 @@ ignore = ["E501"]  # Line length enforced by ruff format instead
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]  # Allow unused imports in __init__.py files
-"src/garmin_connect_mcp/server.py" = ["E402"]  # Imports must come after FastMCP initialization
 
 [tool.pyright]
 pythonVersion = "3.12"

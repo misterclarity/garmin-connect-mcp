@@ -1,1 +1,1 @@
-"""Garmin Connect MCP tools organized by domain."""
+"""MCP tools, grouped by data domain."""

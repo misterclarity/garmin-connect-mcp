@@ -2,357 +2,158 @@
 
 ![Garmin Connect MCP Server](docs/heading.png)
 
-A Model Context Protocol (MCP) server for Garmin Connect integration. Access your activities, health data, training metrics, and more through Claude and other LLMs.
+An MCP server that lets Claude read your Garmin health and fitness data (stress, Body Battery,
+sleep, HRV, heart rate, SpO2, activities and more) through **Garmin's official
+[Personal API](https://developer.garmin.com/gc-developer-program/personal/)**.
+
+- **Official and read-only.** It uses a Personal API key you create in Garmin Connect. Your
+  Garmin password isn't needed, there are no MFA prompts, and it can't change anything in your
+  account.
+- **Works on your phone.** Run it as a remote server and use it from the Claude Android/iOS
+  apps, claude.ai and Claude Desktop, protected by GitHub sign-in limited to your account.
+- **Also runs locally** for Claude Desktop and Claude Code.
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![PyPI](https://img.shields.io/pypi/v/garmin-connect-mcp.svg)](https://pypi.org/project/garmin-connect-mcp/)
-[![Docker](https://img.shields.io/badge/docker-ghcr.io-blue.svg)](https://github.com/eddmann/garmin-connect-mcp/pkgs/container/garmin-connect-mcp)
 
-## Overview
+## How it works
 
-This MCP server provides 22 tools to interact with your Garmin Connect account, organized into 8 categories:
-
-- Activities (3 tools) - Query activities and view detailed metrics
-- Analysis (2 tools) - Compare activities and find similar workouts
-- Health & Wellness (4 tools) - Access health metrics, sleep, heart rate, and activity data
-- Training (3 tools) - Analyze training periods and performance trends
-- User Profile (1 tool) - Access profile, statistics, and personal records
-- Challenges & Goals (2 tools) - Track goals, PRs, badges, and challenges
-- Devices & Gear (2 tools) - Manage devices and equipment
-- Weight Management (2 tools) - Track weight data
-- Other (3 tools) - Workouts, manual data entry, women's health tracking
-
-Additionally, the server provides:
-
-- 3 MCP Resources - Athlete profile, training readiness, and daily health for ongoing context
-- 6 MCP Prompts - Templates for common queries (training analysis, sleep quality, readiness checks, activity analysis, run comparison, health summary)
-
-## Prerequisites
-
-- [uv](https://github.com/astral-sh/uv) (the package requires Python 3.12+, which uv can manage), OR
-- Docker
-
-## Installation & Setup
-
-### How Authentication Works
-
-1. Credential Authentication - Run the setup command to save credentials
-2. MFA Support - If MFA is enabled, the setup command prompts for your code
-3. Token Storage - OAuth tokens saved to `~/.garminconnect/` and automatically refreshed
-4. Persistence - Tokens persist across runs (UV on host, Docker requires volume mount)
-
-### Option 1: Using uvx
-
-```bash
-uvx garmin-connect-mcp auth
+```
+Garmin watch ─▶ Garmin Connect app ─▶ Garmin cloud ─▶ Personal API ─▶ this server ─▶ Claude
 ```
 
-This will prompt for your credentials, complete Garmin authentication, and save OAuth tokens
-for the MCP server to reuse. It writes credentials to `~/.garminconnect.env` by default
-and saves OAuth tokens under `~/.garminconnect/`.
+The server never talks to the watch. It reads what your watch has synced to Garmin Connect,
+so data is as current as the last sync.
 
-If you prefer manual configuration, create `~/.garminconnect.env` yourself:
+## Setup
 
-```bash
-GARMIN_EMAIL=your-email@example.com
-GARMIN_PASSWORD=your-password
-```
+### 1. Get a Garmin Personal API key
 
-### Option 2: Using Docker
+Sign in at <https://connect.garmin.com/app/settings/personalApiToken>, select **Create Key**,
+accept the terms, pick an expiry, and copy the key (it is shown only once).
 
-```bash
-# Pull the image
-docker pull ghcr.io/eddmann/garmin-connect-mcp:latest
-```
+### 2a. Claude mobile, web and Desktop (remote server)
 
-Then configure credentials using one of these methods:
+Follow **[docs/remote-setup.md](docs/remote-setup.md)**. It walks through installing on a
+small Linux VM (such as an Oracle Cloud free-tier instance), getting a free HTTPS address with
+Tailscale Funnel, GitHub sign-in, and adding the connector in Claude.
 
-#### Interactive Setup
+### 2b. Claude Desktop or Claude Code on your computer (local)
+
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
-# Create the env file first (Docker will create it as a directory if it doesn't exist)
-touch garmin-connect-mcp.env
-
-# Run the setup script and persist generated tokens
-docker run -it --rm \
-  -v "/ABSOLUTE/PATH/TO/garmin-connect-mcp.env:/app/.env" \
-  -v "/ABSOLUTE/PATH/TO/.garminconnect-docker:/root/.garminconnect" \
-  ghcr.io/eddmann/garmin-connect-mcp:latest \
-  auth
-```
-
-This will prompt for your credentials, complete Garmin authentication, and save credentials to
-`garmin-connect-mcp.env`. If you have MFA enabled, enter the code during this setup step.
-
-#### Manual Setup
-
-Create a `garmin-connect-mcp.env` file manually in your current directory:
-
-```bash
-GARMIN_EMAIL=your-email@example.com
-GARMIN_PASSWORD=your-password
-```
-
-#### MFA Support for Docker
-
-If you have MFA enabled on your Garmin account:
-
-- Run the interactive setup command with `-it` so you can enter your MFA code
-- The MCP server should then use saved tokens and should not prompt during runtime
-- **Important**: Without token persistence, you'll need to authenticate again on every container restart
-- **Recommended**: Mount the token directory as a volume during setup and server runs to persist tokens
-
-To persist tokens across Docker runs, create a directory for tokens and mount it:
-
-```bash
-# Create token directory on host
-mkdir -p ~/.garminconnect-docker
-
-# Then use this directory in your Docker configuration (see Claude Desktop Configuration below)
-```
-
-## Claude Desktop Configuration
-
-Add to your configuration file:
-
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
-
-### Using uvx
-
-After running `uvx garmin-connect-mcp auth`, configure Claude Desktop to start the
-published package:
-
-```json
-{
-  "mcpServers": {
-    "garmin": {
-      "command": "uvx",
-      "args": ["garmin-connect-mcp"]
-    }
-  }
-}
-```
-
-### Using Local Source
-
-For development, run from a local checkout:
-
-```bash
+git clone https://github.com/misterclarity/garmin-connect-mcp.git
 cd garmin-connect-mcp
-uv sync
-uv run garmin-connect-mcp auth
+uv sync --no-dev
+uv run garmin-connect-mcp setup     # paste your key; it is saved to ~/.config/garmin/
 ```
+
+Claude Desktop: Settings → Developer → Edit Config, then add the following (use the
+absolute path to your clone):
 
 ```json
 {
   "mcpServers": {
     "garmin": {
       "command": "uv",
-      "args": [
-        "run",
-        "--directory",
-        "/ABSOLUTE/PATH/TO/garmin-connect-mcp",
-        "garmin-connect-mcp"
-      ]
+      "args": ["run", "--directory", "/ABSOLUTE/PATH/TO/garmin-connect-mcp", "garmin-connect-mcp"]
     }
   }
 }
 ```
 
-### Using Docker
+Fully quit and reopen Claude Desktop. For Claude Code:
+`claude mcp add garmin -- uv run --directory /ABSOLUTE/PATH/TO/garmin-connect-mcp garmin-connect-mcp`.
 
-#### Without Token Persistence (MFA required on every restart)
+## What you can ask
 
-```json
-{
-  "mcpServers": {
-    "garmin": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-v",
-        "/ABSOLUTE/PATH/TO/garmin-connect-mcp.env:/app/.env",
-        "ghcr.io/eddmann/garmin-connect-mcp:latest"
-      ]
-    }
-  }
-}
-```
+- "How stressed was I this week, and which days were worst?"
+- "Why was my Body Battery so low yesterday?"
+- "How did I sleep last night, and how does it compare to my average?"
+- "Is my HRV trending down?"
+- "Am I recovered enough for a hard workout today?"
+- "Summarise my runs this month."
 
-#### With Token Persistence (Recommended for MFA users)
+## Tools
 
-```json
-{
-  "mcpServers": {
-    "garmin": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "-v",
-        "/ABSOLUTE/PATH/TO/garmin-connect-mcp.env:/app/.env",
-        "-v",
-        "/ABSOLUTE/PATH/TO/.garminconnect-docker:/root/.garminconnect",
-        "ghcr.io/eddmann/garmin-connect-mcp:latest"
-      ]
-    }
-  }
-}
-```
+| Tool | What it returns |
+| --- | --- |
+| `get_daily_health` | One day: stress (average, max, minutes per level), Body Battery (range, charged/drained, events), resting HR, steps, intensity minutes, calories, SpO2, respiration, hydration |
+| `get_health_trends` | One row per day for up to a year: stress, high-stress minutes, Body Battery range, resting HR, steps, respiration, SpO2 |
+| `get_stress` | Daily stress level and minutes in high/medium/low/rest, with most and least stressful days |
+| `get_body_battery` | Body Battery per day: charged, drained, lowest/highest per time block, and what drained or charged it |
+| `get_heart_rate` | Resting/min/max heart rate and an hour-by-hour profile for one day |
+| `get_spo2` | Blood oxygen: daily, sleep and 7-day averages, lowest and latest |
+| `get_sleep` | One night: stages, sleep score and components, feedback, sleep stress, HR, SpO2, respiration, sleep need |
+| `get_sleep_trends` | One row per night with period averages |
+| `get_hrv` | Overnight HRV, weekly average, status and personal baseline per night |
+| `list_activities` | Workouts with duration, distance, HR, training effect/load, average stress and Body Battery change |
+| `get_activity` | Full detail and splits for one activity |
+| `get_fitness` | VO2 max changes over time and Fitness Age |
+| `get_weight` | Weight and body composition with period averages |
+| `get_profile` | Account settings (timezone, units) and heart rate zones |
+| `get_menstrual_cycle` | Cycle day, phase and predictions |
 
-Replace `/ABSOLUTE/PATH/TO/.garminconnect-docker` with the absolute path to your token directory. On Windows, use something like `C:\\Users\\YOUR_USERNAME\\.garminconnect-docker`.
+Prompts: `stress_report`, `recovery_check`, `sleep_quality_report`, `health_summary`,
+`training_review`. Resource: `garmin://health/today`.
 
-## Usage
+Dates are interpreted in your Garmin account's timezone, so "today" is your today even when the
+server runs in UTC. Long ranges are split into the per-request limits Garmin sets (for example
+28 days for stress).
 
-Ask Claude to interact with your Garmin data using natural language. The server provides tools, resources, and prompt templates to help you get started.
+### What the Personal API does not provide
 
-### Quick Start with MCP Prompts
+Minute-by-minute stress readings (daily stress figures and Body Battery per time block are
+available), Training Readiness and Training Status, badges and challenges, gear, devices, and
+any write access (logging weight, uploading workouts). These were available in version 1.x,
+which used Garmin's unofficial web API and stopped working reliably after Garmin changed its
+login in 2026.
 
-Use built-in prompt templates for common queries (available via prompt suggestions in Claude):
+## Configuration
 
-- `analyze_recent_training` - Analyze my training over the past 30 days
-- `sleep_quality_report` - Analyze sleep quality with recommendations
-- `training_readiness_check` - Check if I'm ready to train hard today
-- `activity_deep_dive` - Deep dive into a specific activity
-- `compare_recent_runs` - Compare recent runs to track progress
-- `health_summary` - Show comprehensive health overview
+Settings are environment variables, also read from a `.env` file in the working directory
+(see [`.env.example`](.env.example)).
 
-### Activities
+| Variable | Purpose |
+| --- | --- |
+| `GARMIN_PERSONAL_API_KEY` | Your Personal API key. Optional if saved with `garmin-connect-mcp setup` (stored in `~/.config/garmin/connect-personal-api-key`, the same place as Garmin's own client). |
+| `GARMIN_PERSONAL_API_KEY_FILE` | Read the key from a different file. |
+| `GARMIN_TIMEZONE` | Override the timezone (IANA name, e.g. `Europe/Berlin`). |
+| `GARMIN_PERSONAL_API_BASE_URL` | `https://personal.connectapi.garmin.cn` for accounts registered in China. |
+| `GARMIN_MCP_PUBLIC_URL` | Remote mode: the server's public HTTPS address. |
+| `GARMIN_MCP_GITHUB_CLIENT_ID`, `GARMIN_MCP_GITHUB_CLIENT_SECRET` | Remote mode: GitHub OAuth app used for sign-in. |
+| `GARMIN_MCP_ALLOWED_GITHUB_USERS` | Remote mode: comma-separated GitHub usernames allowed in. |
+| `GARMIN_MCP_HOST`, `GARMIN_MCP_PORT` | Remote mode: listen address (default `127.0.0.1:8000`). |
+| `GARMIN_MCP_ALLOWED_REDIRECT_URIS` | Remote mode: OAuth callback addresses allowed to sign in (default: Claude's). |
+| `GARMIN_MCP_JWT_SIGNING_KEY` | Remote mode: optional key for signing Claude's access tokens (defaults to one derived from the GitHub secret). |
+| `GARMIN_MCP_INSECURE_NO_AUTH` | Remote mode: `1` disables sign-in. Local testing only; never with a public address. |
 
-```
-"Show me my runs from the last 30 days"
-"Get details for my half marathon yesterday including splits and heart rate zones"
-"Show me the comments on my latest cycling activity"
-```
-
-### Training Analysis
+Commands:
 
 ```
-"Analyze my training over the past 30 days"
-"Compare my last three 10K runs"
-"Find runs similar to my tempo workout from last week"
+garmin-connect-mcp          # stdio server (Claude Desktop / Claude Code)
+garmin-connect-mcp serve    # HTTP server for remote use, at <public URL>/mcp
+garmin-connect-mcp setup    # save and test your Personal API key
+garmin-connect-mcp check    # test the configured key
 ```
 
-### Health & Wellness
+## Development
 
-```
-"How did I sleep last night?"
-"What's my Body Battery level today?"
-"Show me my stress levels and recovery status"
-"Am I ready to train hard today?"
-```
-
-_Note: The athlete profile resource (`garmin://athlete/profile`) and daily health resource (`garmin://health/today`) automatically provide ongoing context._
-
-### Performance Metrics
-
-```
-"What's my VO2 max trend?"
-"Show me my training readiness and recent stats"
+```bash
+make deps          # install dependencies
+make can-release   # lint, type-check and test (what CI runs)
+make help          # all targets
 ```
 
-_Note: List-returning tools use cursor-based pagination with default limits (10 items for activities, 7 for health data)._
-
-## Available Tools
-
-### Activities (3 tools)
-
-| Tool                   | Description                                                            |
-| ---------------------- | ---------------------------------------------------------------------- |
-| `query_activities`     | Query activities with pagination (by ID, date range, or specific date) |
-| `get_activity_details` | Get comprehensive activity details (splits, weather, HR zones, gear)   |
-| `get_activity_social`  | Get social details for an activity (likes, comments, kudos)            |
-
-### Analysis (2 tools)
-
-| Tool                      | Description                                     |
-| ------------------------- | ----------------------------------------------- |
-| `compare_activities`      | Compare 2-5 activities side-by-side             |
-| `find_similar_activities` | Find activities similar to a reference activity |
-
-### Health & Wellness (4 tools)
-
-| Tool                     | Description                                                                   |
-| ------------------------ | ----------------------------------------------------------------------------- |
-| `query_health_summary`   | Query daily health summaries with pagination (stats, readiness, Body Battery) |
-| `query_sleep_data`       | Query sleep data with stages, scores, and HRV                                 |
-| `query_heart_rate_data`  | Query heart rate data with resting HR                                         |
-| `query_activity_metrics` | Query activity metrics (steps, stress, respiration, SpO2, etc.)               |
-
-### Training (3 tools)
-
-| Tool                      | Description                                                         |
-| ------------------------- | ------------------------------------------------------------------- |
-| `analyze_training_period` | Analyze training over a time period with insights                   |
-| `get_performance_metrics` | Get performance metrics (VO2 max, hill score, endurance, HRV, etc.) |
-| `get_training_effect`     | Get training effect and progress summary                            |
-
-### User Profile (1 tool)
-
-| Tool               | Description                                          |
-| ------------------ | ---------------------------------------------------- |
-| `get_user_profile` | Get comprehensive athlete profile with stats and PRs |
-
-### Challenges & Goals (2 tools)
-
-| Tool                      | Description                                         |
-| ------------------------- | --------------------------------------------------- |
-| `query_goals_and_records` | Query goals, personal records, and race predictions |
-| `query_challenges`        | Query challenges and badges (by status and type)    |
-
-### Devices & Gear (2 tools)
-
-| Tool            | Description                                                  |
-| --------------- | ------------------------------------------------------------ |
-| `query_devices` | Query device information (with settings, solar data, alarms) |
-| `query_gear`    | Query gear and equipment (with defaults and usage stats)     |
-
-### Weight Management (2 tools)
-
-| Tool                 | Description                         |
-| -------------------- | ----------------------------------- |
-| `query_weight_data`  | Query weight data for date or range |
-| `manage_weight_data` | Add or delete weight entries        |
-
-### Other (3 tools)
-
-| Tool                  | Description                                      |
-| --------------------- | ------------------------------------------------ |
-| `manage_workouts`     | Workout management (list, get, download, upload) |
-| `log_health_data`     | Log body composition, blood pressure, hydration  |
-| `query_womens_health` | Query pregnancy and menstrual cycle data         |
-
-## MCP Resources
-
-Resources provide ongoing context to the LLM without requiring explicit tool calls:
-
-| Resource                      | Description                                        |
-| ----------------------------- | -------------------------------------------------- |
-| `garmin://athlete/profile`    | Athlete profile with stats, zones, and PRs         |
-| `garmin://training/readiness` | Current training readiness and Body Battery        |
-| `garmin://health/today`       | Today's health snapshot (steps, sleep, stress, HR) |
-
-## MCP Prompts
-
-Prompt templates for common queries (accessible via prompt suggestion in Claude):
-
-| Prompt                     | Description                                         |
-| -------------------------- | --------------------------------------------------- |
-| `analyze_recent_training`  | Analyze training over a specified period            |
-| `sleep_quality_report`     | Sleep quality analysis with recommendations         |
-| `training_readiness_check` | Check if ready to train hard today                  |
-| `activity_deep_dive`       | Deep dive into a specific activity with all metrics |
-| `compare_recent_runs`      | Compare recent runs to identify trends              |
-| `health_summary`           | Comprehensive health overview                       |
+Tests exercise the server through a real MCP client, with Garmin's and GitHub's HTTP APIs
+replaced by in-process fakes.
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) file for details
+MIT License, see [LICENSE](LICENSE).
 
 ## Disclaimer
 
-This project is not affiliated with, endorsed by, or sponsored by Garmin Ltd. or any of its affiliates. All product names, logos, and brands are property of their respective owners.
+This project is not affiliated with, endorsed by, or sponsored by Garmin Ltd. or its
+affiliates. Garmin, Garmin Connect, Body Battery and related names are trademarks of Garmin
+Ltd. or its subsidiaries.

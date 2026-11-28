@@ -67,11 +67,17 @@ package/check: build ## Validate built distributions
 
 ##@ Development
 
-auth: ## Run the Garmin authentication setup
-	@uv run garmin-connect-mcp auth
+setup: ## Save and test your Garmin Personal API key
+	@uv run garmin-connect-mcp setup
 
-run: ## Run the MCP server locally
+check: ## Test the configured Garmin Personal API key
+	@uv run garmin-connect-mcp check
+
+run: ## Run the MCP server locally (stdio)
 	@uv run garmin-connect-mcp
+
+serve: ## Run the MCP server over HTTP (remote mode; needs .env)
+	@uv run garmin-connect-mcp serve
 
 shell: ## Open a Python shell with the project context
 	@uv run python
